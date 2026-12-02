@@ -135,8 +135,13 @@ class Bridge:
                 age = st.get("last_poll_ms_ago")
                 if age is None or age > 3000:
                     hint = " The game is not polling for requests: no mission seems to be running."
+                elif scheduled and target in ("local", "", None):
+                    hint = (
+                        " The script was still running (or waiting), so it was stopped: the game"
+                        " terminates a cancelled scheduled script (see the RPT)."
+                    )
                 elif scheduled:
-                    hint = " The game is polling, so the scheduled script is probably still running (or waiting)."
+                    hint = " The script runs on another machine and keeps running there."
                 else:
                     hint = (
                         " The game is polling, so the code may still be running on a remote machine, or that"
