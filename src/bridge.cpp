@@ -247,11 +247,47 @@ private:
 
 // ---------- bridge: network ----------
 
+std::string bridge::listen_message() const {
+    std::string m = "listening on " + cfg_.host + ":" + std::to_string(cfg_.port);
+    if (cfg_.token.empty()) {
+        m += " (WARNING: no token, so any program on this machine can run code in the game; set token in "
+             "arma3_mcp.ini)";
+    } else {
+        m += " (token required)";
+    }
+    return m;
+}
+
+void bridge::close_listener_locked() {
+    if (!listening_) return;
+    listening_ = false;
+    ++listen_generation_;
+#ifdef _WIN32
+    // closesocket wakes a blocked accept() on Windows.
+    close_socket(static_cast<socket_t>(listen_socket_));
+#else
+    // On POSIX, shutdown wakes a blocked accept(); the accept loop then closes the socket,
+    // so the descriptor cannot be reused while that thread still holds it.
+    shutdown(static_cast<socket_t>(listen_socket_), SHUT_RDWR);
+#endif
+    listen_socket_ = -1;
+}
+
+void bridge::stop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    close_listener_locked();
+}
+
 bool bridge::start(const config& cfg, std::string& message) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (listening_) {
-        message = "listening on " + cfg_.host + ":" + std::to_string(cfg_.port);
-        return true;
+        if (cfg.host == cfg_.host && cfg.port == cfg_.port) {
+            // Same port: a new token (or allow_client) applies to the next connections.
+            cfg_ = cfg;
+            message = listen_message();
+            return true;
+        }
+        close_listener_locked();  // host or port changed: open the new one below
     }
 #ifdef _WIN32
     static bool wsa = [] {
@@ -293,18 +329,40 @@ bool bridge::start(const config& cfg, std::string& message) {
     cfg_ = cfg;
     listen_socket_ = static_cast<std::intptr_t>(s);
     listening_ = true;
-    std::thread([this] { accept_loop(); }).detach();
-    message = "listening on " + cfg.host + ":" + port + (cfg.token.empty() ? "" : " (token required)");
+    uint64_t generation = listen_generation_;
+    std::intptr_t ls = listen_socket_;
+    std::thread([this, generation, ls] { accept_loop(generation, ls); }).detach();
+    message = listen_message();
     return true;
 }
 
-void bridge::accept_loop() {
-    socket_t ls = static_cast<socket_t>(listen_socket_);
+void bridge::accept_loop(uint64_t generation, std::intptr_t listen_socket) {
+    socket_t ls = static_cast<socket_t>(listen_socket);
     for (;;) {
         socket_t s = ::accept(ls, nullptr, nullptr);
         if (s == A3MCP_BAD_SOCKET) {
+            {
+                // The port was closed (stop, or a new host/port): this loop is done.
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (generation != listen_generation_) {
+#ifndef _WIN32
+                    close_socket(ls);
+#endif
+                    return;
+                }
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             continue;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (generation != listen_generation_) {
+                close_socket(s);
+#ifndef _WIN32
+                close_socket(ls);
+#endif
+                return;
+            }
         }
         int yes = 1;
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&yes), sizeof(yes));
@@ -329,9 +387,12 @@ void bridge::accept_loop() {
 }
 
 void bridge::serve(std::shared_ptr<connection> conn) {
+    // The token this connection must send; a later token change applies to new connections.
+    std::string token;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        conn->authed = cfg_.token.empty();
+        token = cfg_.token;
+        conn->authed = token.empty();
     }
     std::string buffer;
     char chunk[64 * 1024];
@@ -348,7 +409,7 @@ void bridge::serve(std::shared_ptr<connection> conn) {
             if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
             if (!conn->authed) {
                 auto [word, rest] = split_word(line);
-                if (word == "AUTH" && equal_secret(rest, cfg_.token)) {
+                if (word == "AUTH" && equal_secret(rest, token)) {
                     conn->authed = true;
                     conn->send("OK auth");
                 } else {
@@ -407,6 +468,10 @@ bool bridge::handle_line(const std::shared_ptr<connection>& conn, std::string_vi
                                         return r->client_id == rest && r->conn.lock() == conn;
                                     }),
                      queue_.end());
+        // Already running: tell the game, which stops it if it is a scheduled script.
+        for (const auto& [id, r] : active_) {
+            if (r->client_id == rest && r->conn.lock() == conn) cancelled_.push_back(id);
+        }
     } else {
         // Not our protocol (an HTTP request from a web page, say): stop reading before its body.
         conn->send("ERR unknown command " + std::string(cmd.substr(0, 32)));
@@ -493,6 +558,13 @@ bool bridge::finish(const std::string& id) {
         conn->send("RESULT " + req->client_id + " " + (r.empty() ? std::string("null") : r));
     }
     return true;
+}
+
+std::vector<std::string> bridge::take_cancelled() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> out;
+    out.swap(cancelled_);
+    return out;
 }
 
 void bridge::reset(const std::string& reason) {

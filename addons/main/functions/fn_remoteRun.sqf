@@ -3,6 +3,9 @@
  * Runs the request there and sends the answer back to the machine with the extension.
  */
 params ["_id", "_code", "_args", "_scheduled", "_execute", "_replyTo"];
+// As a remote-executable function (a3mcp_fnc_remoteRun) a client accepts it only from the server,
+// so no other player can run code on this machine through it.
+if (isRemoteExecuted && {!isServer} && {remoteExecutedOwner != 2}) exitWith {};
 if (_scheduled) then {
     _this spawn {
         params ["_id", "_code", "_args", "_scheduled", "_execute", "_replyTo"];

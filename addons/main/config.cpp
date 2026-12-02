@@ -24,6 +24,8 @@ class CfgFunctions {
             class target {};
             class remoteResult {};
             class expireRemote {};
+            class cancel {};
+            class registerClient {};
             class execute { headerType = -1; };    // sent to other machines as code, so no function header
             class remoteRun { headerType = -1; };  // sent to other machines as code, so no function header
         };
@@ -51,5 +53,9 @@ class Cfg3DEN {
 class CfgRemoteExec {
     class Functions {
         class a3mcp_fnc_remoteResult { allowedTargets = 0; jip = 0; };
+        // Server -> client with the mod; fn_remoteRun refuses it from anyone but the server.
+        class a3mcp_fnc_remoteRun { allowedTargets = 1; jip = 0; };
+        // Client with the mod -> server, from a3mcp_fnc_init.
+        class a3mcp_fnc_registerClient { allowedTargets = 2; jip = 0; };
     };
 };

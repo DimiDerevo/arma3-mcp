@@ -23,14 +23,24 @@ if (_owner isEqualType "") exitWith {
 
 if (_owner >= 0) exitWith {
     a3mcp_remote set [_id, [_owner, diag_tickTime]];
-    [[_id, _code, _args, _scheduled, a3mcp_fnc_execute, clientOwner], a3mcp_fnc_remoteRun] remoteExecCall ["call", _owner];
+    private _params = [_id, _code, _args, _scheduled, a3mcp_fnc_execute, clientOwner];
+    if (!isNil "a3mcp_modClients" && {_owner in a3mcp_modClients}) then {
+        // The client has the mod: call its function (allowed in this mod's CfgRemoteExec).
+        _params remoteExecCall ["a3mcp_fnc_remoteRun", _owner];
+    } else {
+        // No mod there: send the code. A mission whose CfgRemoteExec whitelists must allow "call".
+        [_params, a3mcp_fnc_remoteRun] remoteExecCall ["call", _owner];
+    };
 };
 
 if (_scheduled) then {
-    [_id, _code, _args] spawn {
+    // Kept by id, so a3mcp_fnc_cancel can stop it when the client gives up waiting.
+    a3mcp_scripts set [_id, [_id, _code, _args] spawn {
         params ["_id", "_code", "_args"];
-        [_id, [_code, _args, false] call a3mcp_fnc_execute] call a3mcp_fnc_reply;
-    };
+        private _json = [_code, _args, false] call a3mcp_fnc_execute;
+        a3mcp_scripts deleteAt _id;
+        [_id, _json] call a3mcp_fnc_reply;
+    }];
 } else {
     [_id, [_code, _args, true] call a3mcp_fnc_execute] call a3mcp_fnc_reply;
 };

@@ -9,6 +9,8 @@
 //                                                       while more follows, 0 on the last piece
 //   "arma3_mcp" callExtension ["result", [id, text]] -> appends a piece of the response
 //   "arma3_mcp" callExtension ["done", [id]]         -> sends the response to the MCP client
+//   "arma3_mcp" callExtension ["cancelled", []]        -> "id,id,..." of running requests the client
+//                                                       cancelled; the addon stops their scripts
 //   "arma3_mcp" callExtension ["status", []]         -> status JSON
 //   "arma3_mcp" callExtension "version"
 //
@@ -102,12 +104,15 @@ int start(char* output, unsigned int size, const char** argv, unsigned int argc)
                            ",\"eden\":" + (arg(5) == "true" ? "true" : "false") + "}");
     bridge().reset("the mission ended before the request finished");
 
+    // Read again on every start, so a changed arma3_mcp.ini applies without a game restart.
     a3mcp::config cfg = a3mcp::load_config(module_dir());
     if (!cfg.enabled) {
+        bridge().stop();
         set_output(output, size, "disabled in arma3_mcp.ini / ARMA3_MCP_ENABLED");
         return error;
     }
-    if (!is_server && !cfg.allow_client && !bridge().listening()) {
+    if (!is_server && !cfg.allow_client) {
+        bridge().stop();
         set_output(output, size, "not the server; set allow_client = 1 to listen on this machine too");
         return error;
     }
@@ -163,6 +168,17 @@ int A3MCP_CALL RVExtensionArgs(char* output, unsigned int output_size, const cha
     if (fn == "done") {
         if (argc < 1) return error;
         return bridge().finish(a3mcp::unquote_sqf(argv[0])) ? ok : error;
+    }
+    if (fn == "cancelled") {
+        // Comma-separated ids; ids are decimal numbers, so no escaping is needed.
+        std::string ids;
+        for (const auto& id : bridge().take_cancelled()) {
+            if (ids.size() + id.size() + 2 >= output_size) break;
+            if (!ids.empty()) ids += ',';
+            ids += id;
+        }
+        set_output(output, output_size, ids);
+        return ok;
     }
     if (fn == "start") return start(output, output_size, argv, argc);
     if (fn == "status") {

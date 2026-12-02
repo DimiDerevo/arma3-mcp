@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "server" / "src"))
 from arma3_mcp.bridge import Bridge, BridgeError  # noqa: E402
 from arma3_mcp.sqf import strip_comments  # noqa: E402
 
-LIB = Path(os.environ.get("A3MCP_LIB", ROOT / "build" / "Release" / "arma3_mcp_x64.so"))
+LIB = Path(os.environ.get("A3MCP_LIB", ROOT / "build" / "Release" / ("arma3_mcp_x64.dll" if sys.platform == "win32" else "arma3_mcp_x64.so")))
 OUTPUT_SIZE = 10240  # the engine's buffer size for callExtension output
 CALLBACK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p)
 
@@ -324,6 +324,87 @@ class BridgeTest(GameTestCase):
 
         with self.assertRaisesRegex(BridgeError, "mission ended"):
             self.run_async(go())
+
+
+class ReloadAndCancelTest(GameTestCase):
+    """Config changes picked up by "start" (arma3_mcp.ini is read again), and CANCEL of a running request."""
+
+    def tearDown(self):
+        # Back to the module's config, so other tests see the port and token they expect.
+        os.environ["ARMA3_MCP_PORT"] = str(self.port)
+        os.environ["ARMA3_MCP_TOKEN"] = "secret"
+        text, rc = self.game.call("start", True, True, False, "test.Stratis", "Stratis")
+        self.assertEqual(rc, 0, text)
+
+    def start(self, is_server=True):
+        text, rc = self.game.call("start", is_server, True, False, "reload", "Stratis")
+        return text.decode(), rc
+
+    def test_warns_without_token(self):
+        os.environ["ARMA3_MCP_TOKEN"] = ""
+        text, rc = self.start()
+        self.assertEqual(rc, 0)
+        self.assertIn("WARNING: no token", text)
+
+    def test_token_change_applies_to_new_connections(self):
+        os.environ["ARMA3_MCP_TOKEN"] = "other"
+        _, rc = self.start()
+        self.assertEqual(rc, 0)
+
+        async def go(token):
+            b = self.bridge(token=token)
+            try:
+                return await b.execute("x", timeout=3)
+            finally:
+                await b.close()
+
+        self.assertTrue(self.run_async(go("other"))["ok"])
+        with self.assertRaisesRegex(BridgeError, "refused the token"):
+            self.run_async(go("secret"))
+
+    def test_port_change_reopens_the_port(self):
+        new_port = free_port()
+        os.environ["ARMA3_MCP_PORT"] = str(new_port)
+        text, rc = self.start()
+        self.assertEqual(rc, 0, text)
+        self.assertIn(f":{new_port}", text)
+
+        async def go(port):
+            b = Bridge("127.0.0.1", port, "secret", connect_timeout=1)
+            try:
+                return await b.execute("x", timeout=3)
+            finally:
+                await b.close()
+
+        self.assertTrue(self.run_async(go(new_port))["ok"])
+        with self.assertRaisesRegex(BridgeError, "Cannot reach"):
+            self.run_async(go(self.port))
+
+    def test_client_without_allow_client_closes_the_port(self):
+        text, rc = self.start(is_server=False)
+        self.assertEqual(rc, 1)
+        self.assertIn("allow_client", text)
+        status, _ = self.game.call("status")
+        self.assertFalse(json.loads(status)["listening"])
+
+    def test_cancel_of_running_request_is_reported_to_the_game(self):
+        self.game.call("cancelled")  # drop anything left from other tests
+
+        async def go():
+            b = self.bridge()
+            try:
+                await b.execute("sleep 1.5", scheduled=True, timeout=0.5)
+            finally:
+                await asyncio.sleep(0.2)  # the CANCEL line reaches the extension
+                await b.close()
+
+        with self.assertRaises(BridgeError):
+            self.run_async(go())
+        ids, rc = self.game.call("cancelled")
+        self.assertEqual(rc, 0)
+        self.assertRegex(ids.decode(), r"^\d+$", "one running request was cancelled")
+        self.assertEqual(self.game.call("cancelled")[0], b"", "each id is reported once")
+        time.sleep(1.5)  # let the fake script finish before the next test
 
 
 class McpServerTest(GameTestCase):

@@ -8,7 +8,8 @@
 //   PING <id>                                PONG <id>
 //   STATUS <id>                              STATUS <id> <json>
 //   EXEC <id> <json request>                 RESULT <id> <json> | ERROR <id> <reason>
-//   CANCEL <id>                              (drops a request the game has not picked up yet)
+//   CANCEL <id>                              (drops a queued request; a running one is reported to
+//                                             the game through "cancelled" so it can stop the script)
 //
 // Any other line closes the connection, so a browser that POSTs to the port (its request line
 // comes first) cannot get an EXEC in through the body.
@@ -30,6 +31,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace a3mcp {
 
@@ -56,8 +58,11 @@ class bridge {
 public:
     using wake_fn = std::function<bool()>;  // returns false if the game could not be notified
 
-    // Starts listening; idempotent. Returns a line for the RPT.
+    // Starts listening, or applies a changed config: a new host or port reopens the
+    // port, a new token applies to new connections. Returns a line for the RPT.
     bool start(const config& cfg, std::string& message);
+    // Closes the port. Open connections stay until they close.
+    void stop();
     bool listening() const { return listening_.load(); }
 
     // Called when a request is queued so the game drains the queue now instead of on its next poll.
@@ -71,6 +76,8 @@ public:
     // Appends to / sends the response of a polled request.
     bool append(const std::string& id, std::string_view chunk);
     bool finish(const std::string& id);
+    // Ids of running requests the client cancelled since the last call (CANCEL after a timeout).
+    std::vector<std::string> take_cancelled();
     // Fails every request the game has picked up but not answered (the mission ended).
     void reset(const std::string& reason);
     // Notes what kind of machine started the bridge, for STATUS.
@@ -88,7 +95,9 @@ private:
         std::string response;
     };
 
-    void accept_loop();
+    void accept_loop(uint64_t generation, std::intptr_t listen_socket);
+    void close_listener_locked();
+    std::string listen_message() const;
     void serve(std::shared_ptr<connection> conn);
     // Returns false when the connection should be closed.
     bool handle_line(const std::shared_ptr<connection>& conn, std::string_view line);
@@ -110,6 +119,8 @@ private:
     config cfg_;
     std::atomic<bool> listening_{false};
     std::intptr_t listen_socket_ = -1;
+    uint64_t listen_generation_ = 0;  // bumped when the port closes, so its accept loop ends
+    std::vector<std::string> cancelled_;
 };
 
 }  // namespace a3mcp

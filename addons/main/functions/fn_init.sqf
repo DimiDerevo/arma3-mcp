@@ -7,6 +7,12 @@
  * Safe to run more than once in the same mission: the event handler and the polling loop are
  * only added when they are not there yet.
  */
+// A client with the mod tells the server, so requests for it need no remoteExecCall "call".
+if (isMultiplayer && {!isServer} && {hasInterface} && {isNil "a3mcp_registered"}) then {
+    a3mcp_registered = true;
+    [] remoteExecCall ["a3mcp_fnc_registerClient", 2];
+};
+
 private _eden = is3DEN && {!is3DENPreview};
 private _start = "arma3_mcp" callExtension ["start", [isServer, hasInterface, isDedicated, missionName, worldName, _eden]];
 _start params ["_text", "_code", "_error"];
@@ -18,6 +24,15 @@ if (_code != 0) exitWith {};
 
 if (isNil "a3mcp_remote") then {
     a3mcp_remote = createHashMap;  // request id -> [owner of the machine running it, diag_tickTime sent]
+};
+if (isServer && {isNil "a3mcp_disconnectEH"}) then {
+    if (isNil "a3mcp_modClients") then { a3mcp_modClients = [] };
+    a3mcp_disconnectEH = addMissionEventHandler ["PlayerDisconnected", {
+        a3mcp_modClients = a3mcp_modClients - [_this select 4];
+    }];
+};
+if (isNil "a3mcp_scripts") then {
+    a3mcp_scripts = createHashMap;  // request id -> script handle of a scheduled request
 };
 
 // The extension fires this as soon as a request arrives.
@@ -34,7 +49,7 @@ if (isNil "a3mcp_loop" || {scriptDone a3mcp_loop}) then {
     a3mcp_loop = [] spawn {
         while {true} do {
             uiSleep 0.5;
-            isNil { call a3mcp_fnc_drain; call a3mcp_fnc_expireRemote };
+            isNil { call a3mcp_fnc_drain; call a3mcp_fnc_expireRemote; call a3mcp_fnc_cancel };
         };
     };
 };

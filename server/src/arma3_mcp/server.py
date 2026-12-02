@@ -27,6 +27,7 @@ from mcp.types import ImageContent, TextContent
 
 from . import __version__
 from .bridge import Bridge, BridgeError
+from .ini import read_ini, write_new_token
 from .map_tile import crop_svg, find_icon_png, find_world_svg, svg_extent
 from .rpt import RptReader
 from .sqf import EDEN, RESOLVE, side_name, strip_comments
@@ -143,9 +144,12 @@ async def execute_sqf(
         code: SQF source, e.g. `count allUnits` or `allPlayers apply { name _x }`.
         args: Optional data passed to the code as `_this`.
         scheduled: Run in the scheduled environment (allows sleep/waitUntil). Default: unscheduled.
+            Unscheduled code runs inside one frame: the game stops until it ends, and a timeout
+            cannot stop it. Use scheduled=true for loops or slow code.
         target: Where to run: "local" (the machine with the extension, normally the server),
             "server", a client's owner id, or a player's name or UID.
-        timeout: Seconds to wait for the answer.
+        timeout: Seconds to wait for the answer. On a timeout a scheduled script on this machine
+            is stopped (terminate); code sent to another machine keeps running there.
 
     Returns {"ok": true, "type": typeName, "result": value, "time_ms": n} or
     {"ok": false, "error": message}, plus "rpt_errors" when the RPT log gained error lines.
@@ -989,8 +993,13 @@ private _routes = if (_showWaypoints) then {
     try:
         svg_path = find_world_svg(map_svg_dir, str(world))
     except FileNotFoundError as exc:
+        target = (map_svg_dir / f"{world}.svg").resolve()
+        sqf_path = str(target).replace('"', '""')
         raise ToolError(
-            f"{exc}. Set ARMA3_MAP_SVG_DIR or use --map-svg-dir to select the exported terrain folder."
+            f"{exc}.\n"
+            "Export the terrain once, in the diagnostics exe (arma3diag_x64.exe), on this world, in the debug console:\n"
+            f'    diag_exportTerrainSVG ["{sqf_path}", true, true, true, false, true, false];\n'
+            "Or set ARMA3_MAP_SVG_DIR / --map-svg-dir to the folder that already has the exports."
         ) from None
     try:
         svg_root = _load_svg(svg_path)
@@ -1566,10 +1575,31 @@ def list_rpt_files() -> list:
 def main(argv: list[str] | None = None) -> None:
     global map_svg_dir, map_icon_dir
     env = os.environ.get
+    # --ini first: the mod's arma3_mcp.ini gives host, port and token, so the server and the
+    # extension share one token. Command-line options and ARMA3_MCP_* variables override it.
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--ini", default=env("ARMA3_MCP_INI", ""))
+    pre.add_argument("--new-token", action="store_true")
+    known, _ = pre.parse_known_args(argv)
+    ini: dict[str, str] = {}
+    if known.ini:
+        ini_path = Path(known.ini)
+        if known.new_token:
+            write_new_token(ini_path)
+            print(f"wrote a new token to {ini_path}; start a mission (or reload Eden) so the game reads it")
+            return
+        if not ini_path.is_file():
+            raise SystemExit(f"arma3-mcp: no ini file at {ini_path}")
+        ini = read_ini(ini_path)
+    elif known.new_token:
+        raise SystemExit("arma3-mcp: --new-token needs --ini <path to arma3_mcp.ini>")
+
     parser = argparse.ArgumentParser(prog="arma3-mcp", description=__doc__)
-    parser.add_argument("--host", default=env("ARMA3_MCP_HOST", "127.0.0.1"), help="extension address (ARMA3_MCP_HOST)")
-    parser.add_argument("--port", type=int, default=int(env("ARMA3_MCP_PORT", "9120")), help="extension port (ARMA3_MCP_PORT)")
-    parser.add_argument("--token", default=env("ARMA3_MCP_TOKEN", ""), help="extension token (ARMA3_MCP_TOKEN)")
+    parser.add_argument("--ini", default=known.ini, help="the mod's arma3_mcp.ini: read host, port and token from it (ARMA3_MCP_INI)")
+    parser.add_argument("--new-token", action="store_true", help="write a random token into --ini, then exit")
+    parser.add_argument("--host", default=env("ARMA3_MCP_HOST", ini.get("host", "127.0.0.1")), help="extension address (ARMA3_MCP_HOST)")
+    parser.add_argument("--port", type=int, default=int(env("ARMA3_MCP_PORT", ini.get("port", "9120"))), help="extension port (ARMA3_MCP_PORT)")
+    parser.add_argument("--token", default=env("ARMA3_MCP_TOKEN", ini.get("token", "")), help="extension token (ARMA3_MCP_TOKEN)")
     parser.add_argument("--rpt-dir", action="append", help="folder with .rpt logs (ARMA3_RPT_DIR); repeatable")
     parser.add_argument(
         "--map-svg-dir",

@@ -36,13 +36,29 @@ When a mission starts, the RPT log says `[arma3_mcp] listening on 127.0.0.1:9120
 
 ### The MCP server
 
-With [uv](https://docs.astral.sh/uv/) nothing needs installing up front. Claude Code:
+Recommended: run the server from a local checkout and let it read the mod's `arma3_mcp.ini`, so the server and the extension share one token.
+
+1. Write a random token into the ini. The server does this and exits:
+
+   ```sh
+   uv run --project <path>\server arma3-mcp --ini "<path>\@arma3_mcp\arma3_mcp.ini" --new-token
+   ```
+
+   (With an installed server: `arma3-mcp --ini "<path>\@arma3_mcp\arma3_mcp.ini" --new-token`.) Then start a mission or reload Eden, so the game reads the new token.
+
+2. Register the server with `--ini`. Claude Code:
+
+   ```sh
+   claude mcp add arma3 -- uv run --project <path>\server arma3-mcp --ini "<path>\@arma3_mcp\arma3_mcp.ini"
+   ```
+
+Alternative: run the server with uvx from git. This setup does not pin a version, so you get the latest commit. Claude Code:
 
 ```sh
 claude mcp add arma3 -- uvx --from "git+https://github.com/headswe/arma3-mcp#subdirectory=server" arma3-mcp
 ```
 
-Claude Desktop (`claude_desktop_config.json`):
+Add `--ini "<path>\@arma3_mcp\arma3_mcp.ini"` after `arma3-mcp` to share the token here too. Claude Desktop (`claude_desktop_config.json`):
 
 ```json
 {
@@ -61,6 +77,8 @@ Options (each also has an environment variable):
 
 | Option | Env | Default | |
 |---|---|---|---|
+| `--ini` | `ARMA3_MCP_INI` | | path to the mod's `arma3_mcp.ini` (next to `arma3_mcp_x64.dll` in `@arma3_mcp`); reads host, port and token from it. The options below and the `ARMA3_MCP_*` variables override the ini |
+| `--new-token` | | | with `--ini`: writes a random token into the ini and exits. Start a mission or reload Eden so the game reads it |
 | `--host` | `ARMA3_MCP_HOST` | `127.0.0.1` | where the extension listens |
 | `--port` | `ARMA3_MCP_PORT` | `9120` | |
 | `--token` | `ARMA3_MCP_TOKEN` | | must match the extension's token, if it has one |
@@ -81,7 +99,14 @@ Options (each also has an environment variable):
 | `enabled` | `1` | `0` loads the mod without opening the port |
 | `allow_client` | `0` | by default only the server (or singleplayer game) listens; `1` also listens on multiplayer clients |
 
-**Anyone who can connect to the port can run any code in the game.** Keep `host` on `127.0.0.1`. If the MCP server has to run on another machine, set a `token` and only open the port to that machine.
+The extension reads `arma3_mcp.ini` again at every start (mission start and Eden events). A game restart is not needed:
+
+- A new `host` or `port` reopens the port.
+- A new `token` applies to new connections.
+- `enabled = 0` closes the port.
+- A client without `allow_client` closes it too.
+
+**Anyone who can connect to the port can run any code in the game.** Keep `host` on `127.0.0.1`. If the MCP server has to run on another machine, set a `token` and only open the port to that machine. Without a token the extension writes `WARNING: no token, so any program on this machine can run code in the game` in the RPT start line.
 
 ## Tools
 
@@ -139,7 +164,7 @@ Objects are referred to by netId (`"2:345"`, as the list tools return them), a g
 {"top_left": [3000, 6000], "bottom_right": [5000, 4000], "max_size": 1024}
 ```
 
-The tool clips the world's `diag_exportTerrainSvg` export to those bounds, then overlays side-colored units, vehicles and map markers from the running mission. When an object's Arma config references a PAA icon, the server resolves that path to the matching PNG in the icon folder and embeds it in the map; directional marker icons are rotated according to their Arma marker heading. Overlays without a matching PNG keep their standard shape. Set `ARMA3_ICON_DIR` or `--icon-dir` to use a different extracted icon folder. Set `show_waypoints=true` to draw active group routes as dashed, side-colored lines with numbered waypoint locations. Route display is off by default. Terrain roads, vegetation, water and contour lines come from the SVG. `max_size` sets the longest image edge (128-2048 px); `labels=true` adds bold, high-contrast names for live overlays and waypoint types, and `include_dead=true` includes dead infantry. By default it searches `svg/tile-svg/<worldName>.svg` relative to the checkout (or to the current folder when installed as a package); set `ARMA3_MAP_SVG_DIR` or `--map-svg-dir` to use another folder. The SVG filenames should match the Arma world name (case-insensitive). Export files are not bundled with the package: provide them from `diag_exportTerrainSvg`. No PAA extraction or network map service is needed for the terrain background.
+The tool clips the world's `diag_exportTerrainSvg` export to those bounds, then overlays side-colored units, vehicles and map markers from the running mission. When an object's Arma config references a PAA icon, the server resolves that path to the matching PNG in the icon folder and embeds it in the map; directional marker icons are rotated according to their Arma marker heading. Overlays without a matching PNG keep their standard shape. Set `ARMA3_ICON_DIR` or `--icon-dir` to use a different extracted icon folder. Set `show_waypoints=true` to draw active group routes as dashed, side-colored lines with numbered waypoint locations. Route display is off by default. Terrain roads, vegetation, water and contour lines come from the SVG. `max_size` sets the longest image edge (128-2048 px); `labels=true` adds bold, high-contrast names for live overlays and waypoint types, and `include_dead=true` includes dead infantry. By default it searches `svg/tile-svg/<worldName>.svg` relative to the checkout (or to the current folder when installed as a package); set `ARMA3_MAP_SVG_DIR` or `--map-svg-dir` to use another folder. The SVG filenames should match the Arma world name (case-insensitive). Export files are not bundled with the package: provide them from `diag_exportTerrainSvg`. When the SVG for the world is missing, the error gives the exact `diag_exportTerrainSVG` command to run in the debug console of the diagnostics exe (`arma3diag_x64.exe`), with the expected file path. No PAA extraction or network map service is needed for the terrain background.
 
 ### `execute_sqf`
 
@@ -150,10 +175,11 @@ The tool clips the world's `diag_exportTerrainSvg` export to those bounds, then 
 
 - The value of the last expression is the result, serialized with `toJSON`. Arrays, hashmaps (→ JSON objects), strings, numbers, booleans and nil map directly. Objects, groups, sides and other engine types become their `str` form (`"B Alpha 1-1:1 (Sebastian)"`), non-finite numbers become strings, and hashmap keys that are not strings are `str`'ed. Return a hashmap for structured results.
 - `args` is any JSON value and arrives as `_this`, so data does not have to be formatted into code: `{"code": "params ['_cls']; count (allUnits select { typeOf _x == _cls })", "args": ["B_Soldier_F"]}`.
-- Code runs **unscheduled** by default: atomically, in one frame, without `sleep` or `waitUntil`. `"scheduled": true` spawns it instead, and the answer comes when the script finishes (raise `timeout` for long ones).
+- Code runs **unscheduled** by default: atomically, in one frame, without `sleep` or `waitUntil`. `"scheduled": true` spawns it instead, and the answer comes when the script finishes (raise `timeout` for long ones). Unscheduled code cannot be stopped, and it blocks the game until it ends. Use `scheduled=true` for loops or slow code.
+- When a request times out, the server sends `CANCEL`. A queued request is dropped. A running scheduled script on the listening machine is stopped with `terminate` (`a3mcp_fnc_cancel`, polled every 0.5 s). Code sent to another machine keeps running there.
 - `throw` is caught and returned as `{"ok": false, "error": ...}`. Code that does not compile returns an error too. Other script errors only reach the RPT log; when the log is on the same machine as the MCP server, the new error lines come back as `rpt_errors`.
 - `//` and `/* */` comments are removed before compiling; `#define` and `#include` are not available.
-- `"target"` runs the code on another machine in multiplayer: `"server"`, a client's owner id, or a player's name or UID. The code is sent there as code (with `remoteExecCall`), so the client needs nothing installed; a mission whose `CfgRemoteExec` is in whitelist mode has to allow `call` to clients and `a3mcp_fnc_remoteResult` to the server.
+- `"target"` runs the code on another machine in multiplayer: `"server"`, a client's owner id, or a player's name or UID. A client that has the mod registers with the server (`a3mcp_fnc_registerClient`). Requests for it use `remoteExecCall` of `a3mcp_fnc_remoteRun`, which the mod's `CfgRemoteExec` allows to clients and which refuses calls from anyone but the server. A client without the mod still gets the code through `remoteExecCall "call"`, so a mission whose `CfgRemoteExec` is in whitelist mode must allow `call` for those clients (and `a3mcp_fnc_remoteResult` to the server).
 - An `ok` result only confirms the SQF request completed; it does not prove the intended in-game effect occurred. Verify important state changes with the relevant inspection tools.
 - `list_groups` reports each waypoint's zero-based index (0 is the group's starting position), type, position, and completion radius. `current_waypoint` is the index of the active waypoint in that list. Inspect existing waypoints before replacing or extending a group's route so stale waypoints do not redirect it.
 - `create_marker` takes `direction` as a heading in degrees. Use `list_markers` to confirm the stored `dir` for directional markers; the marker text does not set its orientation.
@@ -169,7 +195,20 @@ cmake --build out --config Release
 python tools/pack_mod.py out build/Release/arma3_mcp_x64.dll [build/Release/arma3_mcp_x64.so]
 ```
 
-`hemtt check` lints the SQF and config. `python -m unittest discover -s tests` loads the built extension into a simulated game (it plays the addon's part through the real callExtension entry points, with the engine's 10 KB output buffer and its argument quoting) and runs the MCP server's client against it: round trips, multi-megabyte UTF-8 requests and results, concurrent and timed-out requests, tokens, and mission restarts. Set `A3MCP_LIB` to test a library somewhere else.
+On Windows, the DLL also builds with the CMake bundled in Visual Studio 2022:
+
+```sh
+cmake -S . -B build-vs -G "Visual Studio 17 2022" -A x64
+cmake --build build-vs --config Release   # -> build\Release\arma3_mcp_x64.dll
+```
+
+`hemtt check` lints the SQF and config. The tests load the built extension into a simulated game (it plays the addon's part through the real callExtension entry points, with the engine's 10 KB output buffer and its argument quoting) and run the MCP server's client against it: round trips, multi-megabyte UTF-8 requests and results, concurrent, timed-out and cancelled requests, tokens, config reloads, ini reading and mission restarts. Run them from `server/`:
+
+```sh
+uv run --with pytest pytest ../tests -q
+```
+
+On Windows the tests load `build\Release\arma3_mcp_x64.dll` by default. Set `A3MCP_LIB` to test a library somewhere else.
 
 The GitHub Actions workflow in `.github/workflows/build.yml` builds the Windows DLL and the Linux `.so` (on Ubuntu 20.04, so it loads on glibc 2.31+), runs the tests against both, and uploads the `@arma3_mcp` mod folder.
 
@@ -183,17 +222,19 @@ EXEC <id> {"code": ..., "args": ..., "scheduled": false, "target": "local"}
                                 -> RESULT <id> {"ok": true, "type": ..., "result": ...}
                                    or ERROR <id> <reason>
 STATUS <id>                     -> STATUS <id> {...}
-CANCEL <id>                     (drops a request the game has not started yet)
+CANCEL <id>                     (drops a queued request; a running one is reported to the game,
+                                 which stops it if it is a scheduled script)
 PING <id>                       -> PONG <id>
 ```
 
 Any other line gets `ERR unknown command` and closes the connection, so a web page that POSTs to the port cannot slip an `EXEC` in through the request body.
 
-In the game, a request triggers the `ExtensionCallback` mission event, and `a3mcp_fnc_drain` pulls it with `callExtension ["poll"]` and `["read", [id]]` (pieces sized to the output buffer, never splitting a UTF-8 character). `a3mcp_fnc_execute` compiles and runs it, and `a3mcp_fnc_reply` sends the JSON back in 8000-character pieces with `["result", [id, piece]]` and `["done", [id]]`. A loop also polls every half second in case a callback is dropped, which keeps `game_status` able to tell whether a mission is running.
+In the game, a request triggers the `ExtensionCallback` mission event, and `a3mcp_fnc_drain` pulls it with `callExtension ["poll"]` and `["read", [id]]` (pieces sized to the output buffer, never splitting a UTF-8 character). `a3mcp_fnc_execute` compiles and runs it, and `a3mcp_fnc_reply` sends the JSON back in 8000-character pieces with `["result", [id, piece]]` and `["done", [id]]`. A loop also polls every half second in case a callback is dropped, which keeps `game_status` able to tell whether a mission is running. The same loop runs `a3mcp_fnc_cancel`, which reads the cancelled ids with `callExtension ["cancelled"]` and stops their scheduled scripts.
 
 ## Troubleshooting
 
 - **`Cannot reach the Arma 3 extension`**: the game is not running with the mod, or no mission has started yet, or the port is taken. Look for `[arma3_mcp]` in the RPT.
 - **`callExtension error ...` / `could not be loaded` in the RPT**: BattlEye blocked it (turn it off for local play), or on Linux the `.so` is not next to `addons/` (`ldd arma3_mcp_x64.so` shows what it misses).
 - **`No answer from the game ... not polling`**: you are in the main menu; open the editor or start a mission. If this happens in the editor, look for `[arma3_mcp]` in the RPT: the editor starts the bridge when it opens, loads or creates a scenario, changes terrain, and when a preview ends.
-- **Timeouts with `scheduled: true`**: the script is still running; raise `timeout`.
+- **Timeouts with `scheduled: true`**: the script is still running; raise `timeout`. After a timeout the server cancels the script on the listening machine.
+- **The extension refuses the token**: run the server with `--ini` so it reads the same token as the game, or run `--new-token` again and start a mission to apply it.
